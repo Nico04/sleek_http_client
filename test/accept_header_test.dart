@@ -37,7 +37,7 @@ void main() {
       expect(accepts, [_json, _json]);
     });
 
-    test('is absent for String and BytesBody', () async {
+    test('is absent for String, BytesBody and their nullable variants', () async {
       final accepts = <String?>[];
       final client = _client(accepts);
 
@@ -45,8 +45,13 @@ void main() {
       await client.sendUri<String>(HttpMethod.get, Uri.parse('https://example.org/x'));
       await client.send<BytesBody>(HttpMethod.get, '/x');
       await client.sendUri<BytesBody>(HttpMethod.get, Uri.parse('https://example.org/x'));
+      await client.send<String?>(HttpMethod.get, '/x');
+      await client.sendUri<String?>(HttpMethod.get, Uri.parse('https://example.org/x'));
+      await client.send<BytesBody?>(HttpMethod.get, '/x');
+      await client.sendUri<BytesBody?>(HttpMethod.get, Uri.parse('https://example.org/x'));
 
-      expect(accepts, [null, null, null, null]);
+      expect(accepts, everyElement(isNull));
+      expect(accepts, hasLength(8));
     });
 
     test('is also deduced by sendMultipartRequest', () async {

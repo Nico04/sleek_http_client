@@ -479,12 +479,15 @@ class BytesBody {
 Type _typeOf<X>() => X;
 
 /// Default `Accept` header for a response parsed as [T]: none for the raw body
-/// types ([String], [BytesBody]), where JSON would be the wrong thing to ask
-/// for (an HTML page, a file download, ...). `application/json` for everything
-/// else: the JSON types, and the undefined types (`void`, `Object?`, ...) so
-/// that a JSON error body is still returned by the server and parsed.
+/// types ([String], [BytesBody] and their nullable variants), where JSON would
+/// be the wrong thing to ask for (an HTML page, a file download, ...).
+/// `application/json` for everything else: the JSON types, and the undefined
+/// types (`void`, `Object?`, ...) so that a JSON error body is still returned
+/// by the server and parsed.
 String? _defaultAcceptFor<T>() =>
-    T == String || T == BytesBody ? null : SleekHttpClient.contentTypeJsonMimeType;
+    T == String || T == _typeOf<String?>() || T == BytesBody || T == _typeOf<BytesBody?>()
+    ? null
+    : SleekHttpClient.contentTypeJsonMimeType;
 
 /// Attaches headers built from [_headerGetter] to every request, evaluated
 /// fresh every time `chain.proceed` reaches this link (see
@@ -550,6 +553,8 @@ class _ResponseHandler<T> {
   T parse() {
     if (isSuccess) {
       if (T == String) return response.body as T;
+      // An empty body (e.g. 204 No Content) is `null` for the nullable variants, like for the JSON types below.
+      if (T == _typeOf<String?>()) return (response.bodyBytes.isEmpty ? null : response.body) as T;
       if (T == JsonObject || T == JsonList || T == _typeOf<JsonObject?>() || T == _typeOf<JsonList?>()) {
         // Malformed JSON (`FormatException`) or an unexpected shape, e.g. a list where an object was expected (`TypeError`), is a server
         // contract violation and is deliberately left to propagate here (decodeJson throws), rather than being silently
@@ -563,7 +568,8 @@ class _ResponseHandler<T> {
         }
         return decoded as T;
       }
-      if (T == BytesBody) {
+      if (T == BytesBody || T == _typeOf<BytesBody?>()) {
+        if (response.bodyBytes.isEmpty && null is T) return null as T;
         return BytesBody._(
           response.headers[HttpHeaders.contentTypeHeader] ?? 'application/octet-stream',
           response.bodyBytes,

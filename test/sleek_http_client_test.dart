@@ -74,6 +74,42 @@ void main() {
       expect(result.bytes, bytes);
     });
 
+    test('send<String?> returns the raw body, or null for an empty body', () async {
+      var body = 'plain text body';
+      final mockClient = MockClient((request) async => http.Response(body, body.isEmpty ? 204 : 200));
+
+      final client = SleekHttpClient(
+        client: mockClient,
+        authorityGetter: () => 'api.example.com',
+      );
+
+      expect(await client.send<String?>(HttpMethod.get, '/raw'), 'plain text body');
+
+      body = '';
+      expect(await client.send<String?>(HttpMethod.get, '/raw'), isNull);
+      expect(await client.send<String>(HttpMethod.get, '/raw'), '');
+    });
+
+    test('send<BytesBody?> returns the raw bytes, or null for an empty body', () async {
+      var bytes = [1, 2, 3, 4];
+      final mockClient = MockClient((request) async {
+        return http.Response.bytes(bytes, bytes.isEmpty ? 204 : 200, headers: {'content-type': 'image/png'});
+      });
+
+      final client = SleekHttpClient(
+        client: mockClient,
+        authorityGetter: () => 'api.example.com',
+      );
+
+      final result = await client.send<BytesBody?>(HttpMethod.get, '/file');
+      expect(result?.mimeType, 'image/png');
+      expect(result?.bytes, [1, 2, 3, 4]);
+
+      bytes = [];
+      expect(await client.send<BytesBody?>(HttpMethod.get, '/file'), isNull);
+      expect((await client.send<BytesBody>(HttpMethod.get, '/file')).bytes, isEmpty);
+    });
+
     test('send() without an explicit type argument resolves to null and ignores the body', () async {
       final mockClient = MockClient((request) async => http.Response('ignored', 200));
 
