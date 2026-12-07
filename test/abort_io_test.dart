@@ -54,16 +54,29 @@ void main() {
       expect(await serverSide.closedWithin(const Duration(seconds: 2)), isTrue);
     });
 
-    test('a timeout closes the connection and still throws a timeout ConnectivityException', () async {
+    test('a timeout closes the connection and still throws a RequestTimeoutException', () async {
       client = _client(server, timeOutDuration: const Duration(milliseconds: 200));
       final connection = connections.stream.first;
 
       await expectLater(
         client.send<String>(HttpMethod.get, '/x'),
-        throwsA(isA<ConnectivityException>().having((e) => e.type, 'type', ConnectivityExceptionType.timeout)),
+        throwsA(isA<RequestTimeoutException>()),
       );
 
       expect(await (await connection).closedWithin(const Duration(seconds: 2)), isTrue);
+    });
+
+    test('a refused connection throws an UnreachableException caused by a SocketException', () async {
+      final closedServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = closedServer.port;
+      await closedServer.close();
+
+      final refusedClient = SleekHttpClient(client: _PlainHttpClient(), authorityGetter: () => 'localhost:$port');
+
+      await expectLater(
+        refusedClient.send<String>(HttpMethod.get, '/x'),
+        throwsA(isA<UnreachableException>().having((e) => e.cause, 'cause', isA<SocketException>())),
+      );
     });
   });
 }

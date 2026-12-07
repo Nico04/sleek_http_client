@@ -285,7 +285,7 @@ void main() {
           test('logs an exception thrown down the chain on a ❌ line, then rethrows it unchanged', () async {
             final messages = <String>[];
             final interceptor = LoggingInterceptor(logger: messages.add, layout: layout);
-            const error = ConnectivityException(ConnectivityExceptionType.timeout);
+            const error = RequestTimeoutException();
 
             await expectLater(
               runInterceptorChain(_get(), [interceptor], (request) async => throw error),
@@ -294,7 +294,7 @@ void main() {
 
             expect(messages, hasLength(1));
             expect(messages.single, startsWith('🌐 [example.com] ❌ GET /users/1 · '));
-            expect(messages.single, matches(RegExp(r'· \d+ ms · ConnectivityException\(timeout\)$')));
+            expect(messages.single, matches(RegExp(r'· \d+ ms · RequestTimeoutException$')));
           });
 
           test('logs the request body and headers on a ❌ line, unless logRequests already did', () async {
@@ -491,7 +491,7 @@ void main() {
       test('logs the request first, then the ❌ line, when logRequests is true', () async {
         final messages = <String>[];
         final interceptor = LoggingInterceptor(logger: messages.add, logRequests: true);
-        const error = ConnectivityException(ConnectivityExceptionType.timeout);
+        const error = RequestTimeoutException();
 
         await expectLater(
           runInterceptorChain(_get(), [interceptor], (request) async => throw error),
@@ -501,24 +501,26 @@ void main() {
         expect(messages, hasLength(2));
         expect(messages[0], contains('⬆️'));
         expect(messages[1], contains('❌'));
-        expect(messages[1], contains('ConnectivityException(timeout)'));
+        expect(messages[1], contains('RequestTimeoutException'));
       });
 
-      test('logs a ConnectivityException when offline, end-to-end through SleekHttpClient', () async {
+      test('logs a NoInternetException when offline, end-to-end through SleekHttpClient', () async {
         final messages = <String>[];
 
         final client = SleekHttpClient(
-          client: MockClient((request) async => http.Response('ok', 200)),
+          client: MockClient((request) => throw http.ClientException('Failed host lookup', request.url)),
           authorityGetter: () => 'api.example.com',
-          isOnlineChecker: () async => false,
-          interceptors: [LoggingInterceptor(logger: messages.add)],
+          interceptors: [
+            LoggingInterceptor(logger: messages.add),
+            ConnectivityInterceptor(isOnline: () async => false),
+          ],
         );
 
-        await expectLater(client.send<String>(HttpMethod.get, '/users/1'), throwsA(isA<ConnectivityException>()));
+        await expectLater(client.send<String>(HttpMethod.get, '/users/1'), throwsA(isA<NoInternetException>()));
 
         expect(messages, hasLength(1));
         expect(messages.single, contains('[api.example.com] ❌ GET /users/1'));
-        expect(messages.single, contains('ConnectivityException(noInternet)'));
+        expect(messages.single, contains('NoInternetException(ClientException: Failed host lookup'));
       });
     });
   });

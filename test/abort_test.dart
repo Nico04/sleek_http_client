@@ -67,7 +67,7 @@ void main() {
       expect(attempt, 2);
     });
 
-    test('a timeout aborts the underlying request and still throws a timeout ConnectivityException', () async {
+    test('a timeout aborts the underlying request and still throws a RequestTimeoutException', () async {
       http.BaseRequest? sent;
       final client = _client(
         MockClient.streaming((request, body) {
@@ -79,7 +79,7 @@ void main() {
 
       await expectLater(
         client.send<String>(HttpMethod.get, '/x'),
-        throwsA(isA<ConnectivityException>().having((e) => e.type, 'type', ConnectivityExceptionType.timeout)),
+        throwsA(isA<RequestTimeoutException>()),
       );
 
       // The request handed to the underlying client was told to abort.
@@ -166,7 +166,7 @@ class _RetryOnTimeoutInterceptor implements HttpInterceptor {
   Future<http.Response> intercept(http.BaseRequest request, HttpInterceptorChain chain) async {
     try {
       return await chain.proceed(request);
-    } on ConnectivityException {
+    } on RequestTimeoutException {
       return chain.proceed(await request.copyAsNew());
     }
   }
