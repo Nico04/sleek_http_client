@@ -7,7 +7,7 @@ A lightweight, pure-Dart HTTP client built on top of [`package:http`](https://pu
 | Feature | Details |
 |---|---|
 | **Pure Dart** | No Flutter dependency — works on mobile, desktop, and server |
-| **Connectivity check** | Throws `ConnectivityException` before sending if the device is offline |
+| **Network errors** | Failures without a response are typed (`NetworkException`: unreachable, timeout); `ConnectivityInterceptor` tells when the device is offline, and never blocks a request |
 | **Interceptor chain** | Composable `HttpInterceptor` chain — retry, token refresh, logging, caching, ... |
 | **Token refresh** | `TokenRefreshInterceptor`: automatic 401 retry with de-duplicated refresh, shared across concurrent requests |
 | **Multipart upload** | `sendMultipartRequest` with transparent retry support |
@@ -19,7 +19,7 @@ A lightweight, pure-Dart HTTP client built on top of [`package:http`](https://pu
 
 ```yaml
 dependencies:
-  sleek_http_client: ^1.0.0
+  sleek_http_client: ^2.0.0
 ```
 
 ## Usage
@@ -228,8 +228,8 @@ try {
   await client.send<void>(HttpMethod.post, '/trees', bodyJson: data);
 } on RequestAbortedException {
   return; // cancelled on purpose, nothing to show
-} on ClientException {
-  // other connection problems
+} on NetworkException {
+  // the request failed at the network level: see "Network errors"
 }
 ```
 
@@ -325,7 +325,7 @@ unchanged (with the request body and headers, unless `logRequests` already
 logged them):
 
 ```text
-🌐 [api.example.com] ❌ GET /films · 30001 ms · ConnectivityException(timeout)
+🌐 [api.example.com] ❌ GET /films · 30001 ms · RequestTimeoutException
 ```
 
 A call cancelled with `abortAll()` is not a failure, so it is logged on a `🚫`
@@ -399,6 +399,75 @@ final client = SleekHttpClient(
 );
 ```
 
-Connectivity problems throw `ConnectivityException`. A request cancelled with
-`abortAll()` throws `RequestAbortedException` (see
+Failures without any response (server unreachable, timeout, device offline)
+throw a `NetworkException`, see [Network errors](#network-errors). A request
+cancelled with `abortAll()` throws `RequestAbortedException` (see
 [Aborting requests](#aborting-requests)).
+
+## Network errors
+
+When a request fails without any HTTP response, a sealed `NetworkException` is
+thrown. Catch it for all the cases, or switch on it to tell them apart:
+
+| Exception | Meaning | What it says about the cause |
+|---|---|---|
+| `UnreachableException` | The request failed at the network level: DNS, connection refused or reset, connection closed early, ... (`cause` holds the original `SocketException` / `ClientException`) | The device may be offline, or the server down |
+| `RequestTimeoutException` | No complete response within `timeOutDuration` | Slow server or bad network |
+| `NoInternetException` | The device has no network connection | Only raised by `ConnectivityInterceptor` |
+
+```dart
+try {
+  await client.send<JsonObject>(HttpMethod.get, '/films');
+} on NetworkException catch (e) {
+  final message = switch (e) {
+    NoInternetException() => 'Check your connection',
+    UnreachableException() || RequestTimeoutException() => 'The service does not answer, try again later',
+  };
+  showError(message);
+}
+```
+
+Other failures are not turned into a `NetworkException`: a cancelled request
+throws `RequestAbortedException`. A TLS failure (invalid certificate, ...) is not
+either, but only as far as the transport lets it through: with the default
+`IOClient` it is thrown as is (`HandshakeException`), while a native client such as
+`CupertinoClient` may report it as a `ClientException`, which ends up as an
+`UnreachableException`. Do not rely on `UnreachableException` to rule out a
+certificate problem.
+
+### Telling that the device is offline
+
+The client never checks connectivity before sending: platforms sometimes wrongly
+report no network (e.g. `connectivity_plus` on iOS, or behind a VPN on Android),
+which would block requests that could have succeeded. Without any check,
+`UnreachableException` and `RequestTimeoutException` do not say whether the device
+or the server is at fault.
+
+`ConnectivityInterceptor` fills this gap. It takes a check provided by the app, and
+only calls it **after** a request failed with one of those two exceptions: if the
+check says the device is offline, they become a `NoInternetException` (`cause`
+keeps the original error). Otherwise, or if the check throws or takes more than
+2 seconds, the original exception is thrown unchanged. A wrong "offline" answer
+can therefore only change the type of an error that really happened.
+
+```dart
+// With connectivity_plus (a dependency of your app, not of this package)
+final client = SleekHttpClient(
+  authorityGetter: () => 'api.example.com',
+  interceptors: [
+    TokenRefreshInterceptor(refreshToken, excludedPaths: ['/auth/refresh']),
+    LoggingInterceptor(logger: print),
+    ConnectivityInterceptor(
+      isOnline: () async => !(await Connectivity().checkConnectivity()).contains(ConnectivityResult.none),
+    ),
+  ],
+);
+```
+
+Place it **last**, after `LoggingInterceptor`, so the log shows the precise error
+(`NoInternetException(...)`).
+
+The check may send a probe through the same client: if that probe fails, it is not
+checked in turn. Calling `abortAll()` while the check is running does not interrupt
+it, so a call that had already failed may still end with a `NoInternetException`
+instead of a `RequestAbortedException`.

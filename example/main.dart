@@ -1,11 +1,8 @@
 // Run with:  dart run example/main.dart
 //
-// Requires an active internet connection (except scenarios 5 and 6, which run
+// Requires an active internet connection (except scenarios 5, 6 and 7, which run
 // against an in-memory mocked backend).
 // Uses https://jsonplaceholder.typicode.com as a real REST API backend.
-//
-// connectivity_plus is automatically stubbed out in non-Flutter environments
-// via conditional imports — no isOnlineChecker override needed.
 
 import 'dart:async';
 import 'dart:convert';
@@ -29,6 +26,7 @@ Future<void> main() async {
   await _scenario4CacheInterceptorShortCircuit();
   await _scenario5LoggingShowcase();
   await _scenario6AbortAllOnLogout();
+  await _scenario7NetworkErrors();
 
   _print('\nDone.');
 }
@@ -277,7 +275,6 @@ Future<void> _scenario6AbortAllOnLogout() async {
   final client = SleekHttpClient(
     client: _abortAwareBackend(),
     authorityGetter: () => 'api.example.com',
-    isOnlineChecker: () async => true,
     interceptors: [LoggingInterceptor(logger: _printIndented)],
   );
 
@@ -301,6 +298,56 @@ Future<void> _scenario6AbortAllOnLogout() async {
 
   final me = await client.send<JsonObject>(HttpMethod.get, '/me');
   _pass('Request sent after abortAll() is not affected: "${me['name']}"');
+}
+
+/// Scenario 7 — Network errors, and [ConnectivityInterceptor].
+///
+/// Runs against an in-memory mocked backend (no internet needed).
+///
+/// Flow, for a server that cannot be reached, then for one that never answers:
+///   without [ConnectivityInterceptor]
+///     └─ [UnreachableException] / [RequestTimeoutException]: the device or the
+///        server may be at fault, the client cannot tell
+///   with [ConnectivityInterceptor], and a checker saying the device is offline
+///     └─ [NoInternetException], the only case blaming the device
+///   with [ConnectivityInterceptor], and a checker saying the device is online
+///     └─ the original exception, unchanged
+Future<void> _scenario7NetworkErrors() async {
+  _header('Scenario 7 — NetworkException and ConnectivityInterceptor (mocked backend)');
+
+  final backend = MockClient((request) async {
+    if (request.url.path == '/slow') return Completer<http.Response>().future;
+    throw http.ClientException('Connection refused', request.url);
+  });
+
+  Future<String> describe(String path, {bool? deviceOnline}) async {
+    final client = SleekHttpClient(
+      client: backend,
+      authorityGetter: () => 'api.example.com',
+      timeOutDuration: const Duration(milliseconds: 200),
+      interceptors: [
+        if (deviceOnline != null) ConnectivityInterceptor(isOnline: () async => deviceOnline),
+      ],
+    );
+
+    try {
+      await client.send<void>(HttpMethod.get, path);
+      return 'no error';
+    } on NetworkException catch (e) {
+      // Sealed: the compiler checks that every case is handled.
+      return switch (e) {
+        NoInternetException() => 'NoInternetException → "Check your connection"',
+        UnreachableException() => 'UnreachableException → "The service cannot be reached"',
+        RequestTimeoutException() => 'RequestTimeoutException → "The service does not answer"',
+      };
+    }
+  }
+
+  _pass('Unreachable server:               ${await describe('/films')}');
+  _pass('Unreachable server, offline:      ${await describe('/films', deviceOnline: false)}');
+  _pass('Unreachable server, online:       ${await describe('/films', deviceOnline: true)}');
+  _pass('Server never answering:           ${await describe('/slow')}');
+  _pass('Server never answering, offline:  ${await describe('/slow', deviceOnline: false)}');
 }
 
 /// A mocked backend where `/slow/...` never answers but, like the real
@@ -335,7 +382,6 @@ Future<void> _loggingShowcaseCalls(
     client: _mockBackend(),
     authorityGetter: () => 'api.example.com',
     authorizationHeaderGetter: () => 'Bearer demo-token',
-    isOnlineChecker: () async => true,
     timeOutDuration: const Duration(milliseconds: 600),
     interceptors: [interceptor],
   );

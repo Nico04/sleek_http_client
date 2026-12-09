@@ -1,6 +1,6 @@
-/// A sleek, pure-Dart HTTP client with connectivity checking, a composable
-/// interceptor chain (token refresh, logging, ...), multipart support, and
-/// strongly typed response parsing.
+/// A sleek, pure-Dart HTTP client with typed network errors, a composable
+/// interceptor chain (token refresh, logging, connectivity, ...), multipart
+/// support, and strongly typed response parsing.
 library;
 
 export 'src/sleek_http_client.dart';

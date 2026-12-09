@@ -5,8 +5,6 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
-import 'connectivity_check.dart'
-    if (dart.library.ui) 'connectivity_check_flutter.dart';
 import 'exceptions.dart';
 import 'http_response_extensions.dart';
 import 'interceptors/interceptor.dart';
@@ -17,6 +15,7 @@ export 'package:http/http.dart' show RequestAbortedException;
 
 export 'exceptions.dart';
 export 'http_response_extensions.dart';
+export 'interceptors/connectivity_interceptor.dart';
 export 'interceptors/interceptor.dart';
 export 'interceptors/logging_interceptor.dart';
 export 'interceptors/token_refresh_interceptor.dart';
@@ -25,7 +24,7 @@ export 'types.dart';
 /// A clean, feature-rich HTTP client for Dart.
 ///
 /// Features:
-/// - Automatic connectivity checking
+/// - Network failures reported as a sealed [NetworkException], optionally refined with [ConnectivityInterceptor]
 /// - Composable interceptor chain (retry, token refresh, logging, cache, ...)
 /// - Multipart file upload with retry support
 /// - Strongly typed response parsing
@@ -40,9 +39,7 @@ class SleekHttpClient {
     this.interceptors = const [],
     this.timeOutDuration = const Duration(seconds: 30),
     this.errorBuilder,
-    Future<bool> Function()? isOnlineChecker,
-  })  : _isOnlineChecker = isOnlineChecker,
-        _client = client ?? http.Client();
+  }) : _client = client ?? http.Client();
 
   /// JSON MIME type constant.
   static const contentTypeJsonMimeType = 'application/json';
@@ -52,10 +49,6 @@ class SleekHttpClient {
 
   /// Internal http client
   final http.Client _client;
-
-  /// Optional override for the connectivity check (useful for tests and
-  /// environments where connectivity_plus is unavailable, e.g. pure Dart CLI).
-  final Future<bool> Function()? _isOnlineChecker;
 
   /// Returns the default authority (host) used for requests, e.g. `api.example.com`.
   ///
@@ -103,7 +96,7 @@ class SleekHttpClient {
   final Set<Completer<void>> _pendingAbortSignals = {};
 
   /// How long to wait for a response before throwing a
-  /// [ConnectivityException] with [ConnectivityExceptionType.timeout].
+  /// [RequestTimeoutException].
   final Duration timeOutDuration;
 
   /// Optional factory for custom error exceptions.
@@ -298,22 +291,6 @@ class SleekHttpClient {
   /// Returns `true` for any 2xx HTTP status code.
   static bool isStatusCodeSuccess(int httpStatusCode) => httpStatusCode >= 200 && httpStatusCode < 300;
 
-  /// Throws a [ConnectivityException] with
-  /// [ConnectivityExceptionType.noInternet] when the device is offline.
-  Future<void> throwIfOffline() async {
-    if (!await isOnline()) {
-      throw const ConnectivityException(ConnectivityExceptionType.noInternet);
-    }
-  }
-
-  /// Returns `true` when the device has at least one active network interface.
-  ///
-  /// Resolution order:
-  /// 1. The [isOnlineChecker] override passed to the constructor, if any.
-  /// 2. The platform connectivity check via `connectivity_plus` (Flutter), or
-  ///    always `true` in non-Flutter environments (pure-Dart CLI / tests).
-  Future<bool> isOnline() => _isOnlineChecker?.call() ?? defaultIsOnline();
-
   // ---------------------------------------------------------------------------
   // Private – header building
   // ---------------------------------------------------------------------------
@@ -411,11 +388,14 @@ class SleekHttpClient {
     return result;
   }
 
-  /// The terminal link of the interceptor chain: checks connectivity and
-  /// performs the actual network call with timeout.
+  /// The terminal link of the interceptor chain: performs the actual network
+  /// call with timeout, and turns network failures into a [NetworkException].
+  ///
+  /// Connectivity is never checked here, before or after the call: a platform
+  /// wrongly reporting no network (known with connectivity_plus, e.g. on iOS or
+  /// behind a VPN) must not block a request that would have succeeded. Telling
+  /// that the device is offline is the job of [ConnectivityInterceptor].
   Future<http.Response> _sendRequest(http.BaseRequest request) async {
-    await throwIfOffline();
-
     try {
       // The timeout covers both sending (until headers are received) and reading the full body.
       return await (() async {
@@ -425,8 +405,19 @@ class SleekHttpClient {
     } on TimeoutException {
       // `Future.timeout` only stops waiting: abort the request too, so the connection does not keep running in the background.
       if (request is _SleekAbortable) request.abortOnTimeout();
-      throw const ConnectivityException(ConnectivityExceptionType.timeout);
+      throw const RequestTimeoutException();
+    } on http.RequestAbortedException {
+      // Cancelled on purpose (abortAll): never a network error. Must stay before the ClientException clause.
+      rethrow;
+    } on SocketException catch (e) {
+      // Also catches http's socket-flavoured ClientException, and the raw ones thrown while reading the body.
+      throw UnreachableException(e);
+    } on http.ClientException catch (e) {
+      // Other transport failures: connection closed early, errors of native clients (cupertino_http, cronet_http), ...
+      throw UnreachableException(e);
     }
+    // TLS failures (HandshakeException, ...) are deliberately left as is: a bad certificate is not a network failure.
+    // Only the ones the transport throws raw: a native client may wrap them in a ClientException, caught above.
   }
 }
 
@@ -489,12 +480,15 @@ class BytesBody {
 Type _typeOf<X>() => X;
 
 /// Default `Accept` header for a response parsed as [T]: none for the raw body
-/// types ([String], [BytesBody]), where JSON would be the wrong thing to ask
-/// for (an HTML page, a file download, ...). `application/json` for everything
-/// else: the JSON types, and the undefined types (`void`, `Object?`, ...) so
-/// that a JSON error body is still returned by the server and parsed.
+/// types ([String], [BytesBody] and their nullable variants), where JSON would
+/// be the wrong thing to ask for (an HTML page, a file download, ...).
+/// `application/json` for everything else: the JSON types, and the undefined
+/// types (`void`, `Object?`, ...) so that a JSON error body is still returned
+/// by the server and parsed.
 String? _defaultAcceptFor<T>() =>
-    T == String || T == BytesBody ? null : SleekHttpClient.contentTypeJsonMimeType;
+    T == String || T == _typeOf<String?>() || T == BytesBody || T == _typeOf<BytesBody?>()
+    ? null
+    : SleekHttpClient.contentTypeJsonMimeType;
 
 /// Attaches headers built from [_headerGetter] to every request, evaluated
 /// fresh every time `chain.proceed` reaches this link (see
@@ -560,6 +554,8 @@ class _ResponseHandler<T> {
   T parse() {
     if (isSuccess) {
       if (T == String) return response.body as T;
+      // An empty body (e.g. 204 No Content) is `null` for the nullable variants, like for the JSON types below.
+      if (T == _typeOf<String?>()) return (response.bodyBytes.isEmpty ? null : response.body) as T;
       if (T == JsonObject || T == JsonList || T == _typeOf<JsonObject?>() || T == _typeOf<JsonList?>()) {
         // Malformed JSON (`FormatException`) or an unexpected shape, e.g. a list where an object was expected (`TypeError`), is a server
         // contract violation and is deliberately left to propagate here (decodeJson throws), rather than being silently
@@ -573,7 +569,8 @@ class _ResponseHandler<T> {
         }
         return decoded as T;
       }
-      if (T == BytesBody) {
+      if (T == BytesBody || T == _typeOf<BytesBody?>()) {
+        if (response.bodyBytes.isEmpty && null is T) return null as T;
         return BytesBody._(
           response.headers[HttpHeaders.contentTypeHeader] ?? 'application/octet-stream',
           response.bodyBytes,

@@ -47,7 +47,7 @@ enum LogLayout {
 /// 🌐 [api.example.com] 🟠 401 POST /reviews · 88 ms
 ///   ⬆️ {"note":4}
 ///   ⬇️ {"error":"token_expired"}
-/// 🌐 [api.example.com] ❌ GET /films · 30001 ms · ConnectivityException(timeout)
+/// 🌐 [api.example.com] ❌ GET /films · 30001 ms · RequestTimeoutException
 /// 🌐 [api.example.com] 🚫 GET /films · 120 ms · aborted
 /// ```
 ///
@@ -72,7 +72,8 @@ enum LogLayout {
 /// Place it last in [SleekHttpClient.interceptors] (the innermost position,
 /// closest to the actual network call) so that it only logs real network
 /// calls — not short-circuits from interceptors placed before it (e.g. a
-/// cache hit).
+/// cache hit). The only exception is [ConnectivityInterceptor], which goes
+/// right after it so that the log shows the error it refines.
 ///
 /// ```dart
 /// SleekHttpClient(

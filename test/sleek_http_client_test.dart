@@ -74,6 +74,42 @@ void main() {
       expect(result.bytes, bytes);
     });
 
+    test('send<String?> returns the raw body, or null for an empty body', () async {
+      var body = 'plain text body';
+      final mockClient = MockClient((request) async => http.Response(body, body.isEmpty ? 204 : 200));
+
+      final client = SleekHttpClient(
+        client: mockClient,
+        authorityGetter: () => 'api.example.com',
+      );
+
+      expect(await client.send<String?>(HttpMethod.get, '/raw'), 'plain text body');
+
+      body = '';
+      expect(await client.send<String?>(HttpMethod.get, '/raw'), isNull);
+      expect(await client.send<String>(HttpMethod.get, '/raw'), '');
+    });
+
+    test('send<BytesBody?> returns the raw bytes, or null for an empty body', () async {
+      var bytes = [1, 2, 3, 4];
+      final mockClient = MockClient((request) async {
+        return http.Response.bytes(bytes, bytes.isEmpty ? 204 : 200, headers: {'content-type': 'image/png'});
+      });
+
+      final client = SleekHttpClient(
+        client: mockClient,
+        authorityGetter: () => 'api.example.com',
+      );
+
+      final result = await client.send<BytesBody?>(HttpMethod.get, '/file');
+      expect(result?.mimeType, 'image/png');
+      expect(result?.bytes, [1, 2, 3, 4]);
+
+      bytes = [];
+      expect(await client.send<BytesBody?>(HttpMethod.get, '/file'), isNull);
+      expect((await client.send<BytesBody>(HttpMethod.get, '/file')).bytes, isEmpty);
+    });
+
     test('send() without an explicit type argument resolves to null and ignores the body', () async {
       final mockClient = MockClient((request) async => http.Response('ignored', 200));
 
@@ -263,24 +299,76 @@ void main() {
       );
     });
 
-    test('throws ConnectivityException when offline', () async {
-      final mockClient = MockClient((request) async => http.Response('ok', 200));
-
-      final client = SleekHttpClient(
-        client: mockClient,
+    group('network errors', () {
+      SleekHttpClient clientFailingWith(Object error) => SleekHttpClient(
+        client: MockClient((request) => throw error),
         authorityGetter: () => 'api.example.com',
-        isOnlineChecker: () async => false,
       );
 
-      expect(
-        () => client.send<JsonObject>(HttpMethod.get, '/users/1'),
-        throwsA(
-          isA<ConnectivityException>().having((e) => e.type, 'type', ConnectivityExceptionType.noInternet),
-        ),
-      );
+      test('a ClientException becomes an UnreachableException keeping it as cause', () async {
+        final error = http.ClientException('Connection closed before full header was received');
+
+        await expectLater(
+          clientFailingWith(error).send<JsonObject>(HttpMethod.get, '/users/1'),
+          throwsA(isA<UnreachableException>().having((e) => e.cause, 'cause', same(error))),
+        );
+      });
+
+      test('a SocketException becomes an UnreachableException keeping it as cause', () async {
+        const error = SocketException('Failed host lookup');
+
+        await expectLater(
+          clientFailingWith(error).send<JsonObject>(HttpMethod.get, '/users/1'),
+          throwsA(isA<UnreachableException>().having((e) => e.cause, 'cause', same(error))),
+        );
+      });
+
+      test('a SocketException thrown while reading the body becomes an UnreachableException', () async {
+        const error = SocketException('Connection reset by peer');
+        final client = SleekHttpClient(
+          client: MockClient.streaming(
+            (request, body) async => http.StreamedResponse(Stream<List<int>>.error(error), 200),
+          ),
+          authorityGetter: () => 'api.example.com',
+        );
+
+        await expectLater(
+          client.send<String>(HttpMethod.get, '/users/1'),
+          throwsA(isA<UnreachableException>().having((e) => e.cause, 'cause', same(error))),
+        );
+      });
+
+      test('a RequestAbortedException is thrown as is', () async {
+        await expectLater(
+          clientFailingWith(RequestAbortedException()).send<JsonObject>(HttpMethod.get, '/users/1'),
+          throwsA(isA<RequestAbortedException>()),
+        );
+      });
+
+      test('a TLS failure is thrown as is', () async {
+        await expectLater(
+          clientFailingWith(HandshakeException('Bad certificate')).send<JsonObject>(HttpMethod.get, '/users/1'),
+          throwsA(isA<HandshakeException>()),
+        );
+      });
+
+      test('a request is always sent: no connectivity check, even without any interceptor', () async {
+        final client = SleekHttpClient(
+          client: MockClient((request) async => http.Response('ok', 200)),
+          authorityGetter: () => 'api.example.com',
+        );
+
+        expect(await client.send<String>(HttpMethod.get, '/users/1'), 'ok');
+      });
+
+      test('toString shows the name, and the cause when there is one', () {
+        expect(const RequestTimeoutException().toString(), 'RequestTimeoutException');
+        expect(const NoInternetException().toString(), 'NoInternetException');
+        expect(const UnreachableException(SocketException('boom')).toString(), 'UnreachableException(SocketException: boom)');
+      });
     });
 
-    test('throws a timeout ConnectivityException when the server never sends its headers', () async {
+    test('throws a RequestTimeoutException when the server never sends its headers', () async {
       // The response future never completes: `_client.send` itself hangs, not just the body reading.
       final mockClient = MockClient((request) => Completer<http.Response>().future);
 
@@ -293,9 +381,7 @@ void main() {
       await expectLater(
         // Outer guard, so a regression fails the test instead of hanging it.
         client.send<String>(HttpMethod.get, '/slow').timeout(const Duration(seconds: 2)),
-        throwsA(
-          isA<ConnectivityException>().having((e) => e.type, 'type', ConnectivityExceptionType.timeout),
-        ),
+        throwsA(isA<RequestTimeoutException>()),
       );
     });
 
