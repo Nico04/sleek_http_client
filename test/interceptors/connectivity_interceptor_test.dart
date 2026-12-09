@@ -142,6 +142,32 @@ void main() {
         );
       });
 
+      test('does not check again when the check sends its probe through the same client and the probe fails', () async {
+        var checks = 0;
+        late final SleekHttpClient client;
+        client = SleekHttpClient(
+          client: MockClient((request) => throw http.ClientException('Failed host lookup', request.url)),
+          authorityGetter: () => 'api.example.com',
+          interceptors: [
+            ConnectivityInterceptor(
+              isOnline: () async {
+                // Stops a runaway recursion, so that a regression fails the test instead of hanging it.
+                if (++checks > 5) return true;
+                try {
+                  await client.send<String>(HttpMethod.get, '/ping');
+                  return true;
+                } on NetworkException {
+                  return false;
+                }
+              },
+            ),
+          ],
+        );
+
+        await expectLater(client.send<JsonObject>(HttpMethod.get, '/users/1'), throwsA(isA<NoInternetException>()));
+        expect(checks, 1);
+      });
+
       test('never blocks a request, even when the check says the device is offline', () async {
         final check = _Check(online: false);
         final client = SleekHttpClient(

@@ -35,17 +35,22 @@ class ConnectivityInterceptor implements HttpInterceptor {
   ///
   /// Only called after a [UnreachableException] or a [RequestTimeoutException]. When it throws or takes more than
   /// 2 seconds, the device is considered online and the original error is kept.
+  ///
+  /// It may send its probe through the same client: a failure of that probe is not checked again.
   final Future<bool> Function() isOnline;
 
   /// A check that hangs must not hold the error back.
   static const _checkTimeout = Duration(seconds: 2);
+
+  /// Marks the zone [isOnline] runs in, so that a request it sends through the same client is not checked in turn.
+  static const _insideCheck = #sleekHttpClientConnectivityCheck;
 
   @override
   Future<http.Response> intercept(http.BaseRequest request, HttpInterceptorChain chain) async {
     try {
       return await chain.proceed(request);
     } on NetworkException catch (e) {
-      if (e is NoInternetException || !await _isOffline()) rethrow;
+      if (e is NoInternetException || Zone.current[_insideCheck] == true || !await _isOffline()) rethrow;
       throw NoInternetException(e.cause ?? e);
     }
   }
@@ -53,7 +58,7 @@ class ConnectivityInterceptor implements HttpInterceptor {
   /// Any failure of the check (exception, timeout) counts as online: the original error is kept.
   Future<bool> _isOffline() async {
     try {
-      return !await isOnline().timeout(_checkTimeout);
+      return !await runZoned(isOnline, zoneValues: {_insideCheck: true}).timeout(_checkTimeout);
     } catch (_) {
       return false;
     }
