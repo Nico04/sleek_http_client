@@ -6,8 +6,10 @@ import 'package:http/http.dart' as http;
 /// [UnreachableException] and [RequestTimeoutException] do not say whether the device or the server is at fault:
 /// only [NoInternetException] (raised by [ConnectivityInterceptor]) states that the device is offline.
 ///
-/// Not covered: a cancelled request throws a `RequestAbortedException`, and a TLS failure (invalid certificate, ...)
-/// is thrown as is.
+/// Not covered: a cancelled request throws a `RequestAbortedException`. A TLS failure (invalid certificate, ...) is
+/// not covered either, as far as the transport lets it through: `IOClient` throws it as is (`HandshakeException`),
+/// while a native client (e.g. `CupertinoClient`) may report it as a `ClientException`, turned into an
+/// [UnreachableException].
 sealed class NetworkException implements Exception {
   const NetworkException([this.cause]);
 

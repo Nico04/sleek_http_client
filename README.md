@@ -428,8 +428,12 @@ try {
 ```
 
 Other failures are not turned into a `NetworkException`: a cancelled request
-throws `RequestAbortedException`, and a TLS failure (invalid certificate, ...)
-is thrown as is, since it is not a network failure.
+throws `RequestAbortedException`. A TLS failure (invalid certificate, ...) is not
+either, but only as far as the transport lets it through: with the default
+`IOClient` it is thrown as is (`HandshakeException`), while a native client such as
+`CupertinoClient` may report it as a `ClientException`, which ends up as an
+`UnreachableException`. Do not rely on `UnreachableException` to rule out a
+certificate problem.
 
 ### Telling that the device is offline
 
@@ -451,7 +455,7 @@ can therefore only change the type of an error that really happened.
 final client = SleekHttpClient(
   authorityGetter: () => 'api.example.com',
   interceptors: [
-    TokenRefreshInterceptor(refreshToken),
+    TokenRefreshInterceptor(refreshToken, excludedPaths: ['/auth/refresh']),
     LoggingInterceptor(logger: print),
     ConnectivityInterceptor(
       isOnline: () async => !(await Connectivity().checkConnectivity()).contains(ConnectivityResult.none),
@@ -462,3 +466,8 @@ final client = SleekHttpClient(
 
 Place it **last**, after `LoggingInterceptor`, so the log shows the precise error
 (`NoInternetException(...)`).
+
+The check may send a probe through the same client: if that probe fails, it is not
+checked in turn. Calling `abortAll()` while the check is running does not interrupt
+it, so a call that had already failed may still end with a `NoInternetException`
+instead of a `RequestAbortedException`.

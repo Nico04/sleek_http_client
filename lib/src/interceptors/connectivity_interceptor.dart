@@ -20,7 +20,7 @@ import 'logging_interceptor.dart' show LoggingInterceptor;
 /// ```dart
 /// SleekHttpClient(
 ///   interceptors: [
-///     TokenRefreshInterceptor(refresh),
+///     TokenRefreshInterceptor(refresh, excludedPaths: ['/auth/refresh']),
 ///     LoggingInterceptor(logger: print),
 ///     ConnectivityInterceptor(
 ///       isOnline: () async => !(await Connectivity().checkConnectivity()).contains(ConnectivityResult.none),
@@ -36,7 +36,9 @@ class ConnectivityInterceptor implements HttpInterceptor {
   /// Only called after a [UnreachableException] or a [RequestTimeoutException]. When it throws or takes more than
   /// 2 seconds, the device is considered online and the original error is kept.
   ///
-  /// It may send its probe through the same client: a failure of that probe is not checked again.
+  /// It may send its probe through the same client: a failure of that probe is not checked again. It is not
+  /// interrupted by [SleekHttpClient.abortAll]: a call that already failed may still end with a [NoInternetException]
+  /// instead of a `RequestAbortedException`.
   final Future<bool> Function() isOnline;
 
   /// A check that hangs must not hold the error back.

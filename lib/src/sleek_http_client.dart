@@ -417,6 +417,7 @@ class SleekHttpClient {
       throw UnreachableException(e);
     }
     // TLS failures (HandshakeException, ...) are deliberately left as is: a bad certificate is not a network failure.
+    // Only the ones the transport throws raw: a native client may wrap them in a ClientException, caught above.
   }
 }
 
